@@ -1,0 +1,130 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Beacon Tracker - Daily check-in tracker with stats
+
+Globals:
+  Function:
+    Runtime: nodejs20.x
+    Timeout: 10
+    Environment:
+      Variables:
+        TABLE_NAME: beacon-tracker
+        REQUIRED_PEOPLE: Neil,Chris,Lozzi,Josh,Connor
+
+Resources:
+  # ----- DynamoDB Table -----
+  BeaconTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: beacon-tracker
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: date
+          AttributeType: S
+        - AttributeName: person
+          AttributeType: S
+      KeySchema:
+        - AttributeName: date
+          KeyType: HASH
+        - AttributeName: person
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: person-date-index
+          KeySchema:
+            - AttributeName: person
+              KeyType: HASH
+            - AttributeName: date
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  # ----- API Gateway -----
+  BeaconApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: prod
+      Auth:
+        ApiKeyRequired: true
+
+  ApiKey:
+    Type: AWS::ApiGateway::ApiKey
+    DependsOn:
+      - BeaconApiprodStage
+    Properties:
+      Name: beacon-tracker-api-key
+      Enabled: true
+      StageKeys:
+        - RestApiId: !Ref BeaconApi
+          StageName: prod
+
+  UsagePlan:
+    Type: AWS::ApiGateway::UsagePlan
+    DependsOn:
+      - BeaconApiprodStage
+    Properties:
+      UsagePlanName: beacon-tracker-usage-plan
+      ApiStages:
+        - ApiId: !Ref BeaconApi
+          Stage: prod
+
+  UsagePlanKey:
+    Type: AWS::ApiGateway::UsagePlanKey
+    Properties:
+      KeyId: !Ref ApiKey
+      KeyType: API_KEY
+      UsagePlanId: !Ref UsagePlan
+
+  # ----- Lambda Functions -----
+  BeaconFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/beacon/
+      Handler: handler.handler
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+                - dynamodb:Query
+              Resource:
+                - !GetAtt BeaconTable.Arn
+                - !Sub '${BeaconTable.Arn}/index/*'
+      Events:
+        PostBeacon:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BeaconApi
+            Path: /beacon
+            Method: POST
+
+  StatsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/stats/
+      Handler: handler.handler
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:Scan
+              Resource:
+                - !GetAtt BeaconTable.Arn
+                - !Sub '${BeaconTable.Arn}/index/*'
+      Events:
+        GetStats:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BeaconApi
+            Path: /stats
+            Method: GET
+
+Outputs:
+  ApiEndpoint:
+    Description: API Gateway endpoint URL
+    Value: !Sub 'https://${BeaconApi}.execute-api.${AWS::Region}.amazonaws.com/prod'
+  ApiKeyId:
+    Description: API Key ID — retrieve the value with `aws apigateway get-api-keys --include-values --query "items[?id=='<ID>'].value" --output text`
+    Value: !Ref ApiKey
